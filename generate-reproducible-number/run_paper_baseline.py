@@ -9,6 +9,8 @@ Per (variant, run):
     on the RWPT settings)
   - folder without step3/measurements.yaml or timings.yaml: re-evaluate the existing models
   - otherwise: skip
+``--from-step2`` re-runs step2 → step3 train on the existing step1 models; ``--from-step3`` re-runs
+only step3 train on the existing step2 output (e.g. after a step3 crash).
 
 After every stage and run a short notification with the estimated remaining time is printed and,
 if ``<repo>/.pushover`` holds a Pushover URL, sent (``baseline_progress.py``).
@@ -51,12 +53,12 @@ if not PYTHON.is_file():
     PYTHON = Path(sys.executable)
 
 RUN_ORDER = (
-    "seasonal-true_vel",
     "seasonal-pred_vel",
-    "steady-state-large-pred_vel",
-    "steady-state-large-true_vel",
     "steady-state-small-pred_vel",
+    "steady-state-large-pred_vel",
+    "seasonal-true_vel",
     "steady-state-small-true_vel",
+    "steady-state-large-true_vel",
 )
 VARIANTS = ("rwpt-high-res", "rwpt-default", "rwpt-low-res")
 
@@ -134,6 +136,7 @@ class JobRunner:
         dry_run: bool = False,
         *,
         from_step2: bool = False,
+        from_step3: bool = False,
         step1_source: str | None = None,
         progress: Progress | None = None,
     ):
@@ -143,6 +146,7 @@ class JobRunner:
         self.device = f"cuda:{gpu}"
         self.dry_run = dry_run
         self.from_step2 = from_step2
+        self.from_step3 = from_step3
         self.step1_source = step1_source if step1_source != variant else None
         self.run_dir = RESULTS_ROOT / variant / run_name
         self.timings: dict[str, int] = {}
@@ -154,6 +158,8 @@ class JobRunner:
     def planned_stages(self) -> list[str]:
         """Timed stages ``run`` will execute (same decision as ``run``)."""
         pred = self.use_velocity_model()
+        if self.from_step3:
+            return ["step3_train"]
         if self.from_step2 or (not self.run_dir.exists() and (self.step1_source or not pred)):
             return ["step2", "step3_train"]
         if not self.run_dir.exists():
@@ -342,9 +348,22 @@ class JobRunner:
         )
         self.render_step("step3")
 
+    def run_from_step3(self) -> None:
+        """Reuse existing step1/step2 output; re-run step3 train only."""
+        step2_timing = self.run_dir / "timing" / "step2.yaml"  # written only after step2 succeeded
+        if not step2_timing.is_file():
+            raise FileNotFoundError(f"Missing {step2_timing} for --from-step3 (step2 did not finish)")
+        self._timed(
+            "step3_train",
+            self._cfg_with_pipeline([{"clean": "results-step3"}, {"step3": "train"}]),
+        )
+        self.render_step("step3")
+
     def run(self) -> str:
         label = f"{self.variant}/{self.run_name}"
-        if self.from_step2:
+        if self.from_step3:
+            self.mode, action, note = "from_step3", self.run_from_step3, ""
+        elif self.from_step2:
             self.mode, action, note = "from_step2", self.run_from_step2, ""
         elif not self.run_dir.exists() and self.step1_source and self.use_velocity_model():
             self.mode, action, note = "reuse_step1", self.run_reuse_step1, f" (step1 from {self.step1_source})"
@@ -371,6 +390,7 @@ def _worker(
     lock: threading.Lock,
     *,
     from_step2: bool = False,
+    from_step3: bool = False,
     step1_source: str | None = None,
     progress: Progress | None = None,
 ) -> None:
@@ -382,8 +402,8 @@ def _worker(
         t0 = time.time()
         try:
             status = JobRunner(
-                variant, run_name, gpu, dry_run=dry_run, from_step2=from_step2, step1_source=step1_source,
-                progress=progress,
+                variant, run_name, gpu, dry_run=dry_run, from_step2=from_step2, from_step3=from_step3,
+                step1_source=step1_source, progress=progress,
             ).run()
             with lock:
                 results.append({"status": status, "gpu": gpu, "ok": True})
@@ -416,6 +436,11 @@ def main() -> None:
         help="Skip step1; re-run step2 → step3 train (reuse existing step1 models)",
     )
     parser.add_argument(
+        "--from-step3",
+        action="store_true",
+        help="Skip step1 and step2; re-run step3 train only (reuse existing step2 output)",
+    )
+    parser.add_argument(
         "--reuse-step1",
         type=str,
         default="",
@@ -426,7 +451,7 @@ def main() -> None:
         "--only",
         type=str,
         default="",
-        help="Comma-separated run names to include (default: all)",
+        help="Comma-separated run names, run in this order (default: all, RUN_ORDER)",
     )
     parser.add_argument(
         "--progress-bars",
@@ -448,7 +473,7 @@ def main() -> None:
         "--variants",
         type=str,
         default="",
-        help="Comma-separated variants (default: all VARIANTS)",
+        help="Comma-separated variants, run in this order (default: all VARIANTS)",
     )
     args = parser.parse_args()
     global PROGRESS_BARS
@@ -457,9 +482,15 @@ def main() -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
 
-    only = {s.strip() for s in args.only.split(",") if s.strip()}
+    # Jobs run in the given order (variants outer, runs inner); defaults: VARIANTS, RUN_ORDER.
+    runs = [s.strip() for s in args.only.split(",") if s.strip()] or list(RUN_ORDER)
     variants = [s.strip() for s in args.variants.split(",") if s.strip()] or list(VARIANTS)
-    runs = [r for r in RUN_ORDER if not only or r in only]
+    for name, given, known in (("--only", runs, RUN_ORDER), ("--variants", variants, VARIANTS)):
+        unknown = [x for x in given if x not in known]
+        if unknown:
+            parser.error(f"{name}: unknown {unknown}")
+    if args.from_step2 and args.from_step3:
+        parser.error("--from-step2 and --from-step3 are mutually exclusive")
     gpus = [int(s) for s in args.gpus.split(",") if s.strip()] or list(GPUS)
     step1_source = args.reuse_step1.strip() or None
     if step1_source is not None:
@@ -474,7 +505,8 @@ def main() -> None:
         for run_name in runs:
             job_q.put((variant, run_name))
             plans[(variant, run_name)] = JobRunner(
-                variant, run_name, gpus[0], from_step2=args.from_step2, step1_source=step1_source
+                variant, run_name, gpus[0], from_step2=args.from_step2, from_step3=args.from_step3,
+                step1_source=step1_source,
             ).planned_stages()
     notifier = Notifier(REPO / ".pushover", enabled=not (args.dry_run or args.no_notify))
     progress = Progress(plans, len(gpus), notifier)
@@ -482,7 +514,7 @@ def main() -> None:
     git = git_state()
     print(
         f"paper baseline  commit={git['commit'][:10]}{' (DIRTY)' if git['dirty'] else ''}  "
-        f"GPUS={gpus}  jobs={job_q.qsize()}  from_step2={args.from_step2}  "
+        f"GPUS={gpus}  jobs={job_q.qsize()}  from_step2={args.from_step2}  from_step3={args.from_step3}  "
         f"reuse_step1={step1_source}  "
         f"results={RESULTS_ROOT}  notify={'on' if notifier.url else 'off'}",
         flush=True,
@@ -497,7 +529,12 @@ def main() -> None:
         threading.Thread(
             target=_worker,
             args=(gpu, job_q, args.dry_run, results, lock),
-            kwargs={"from_step2": args.from_step2, "step1_source": step1_source, "progress": progress},
+            kwargs={
+                "from_step2": args.from_step2,
+                "from_step3": args.from_step3,
+                "step1_source": step1_source,
+                "progress": progress,
+            },
             daemon=True,
         )
         for gpu in gpus

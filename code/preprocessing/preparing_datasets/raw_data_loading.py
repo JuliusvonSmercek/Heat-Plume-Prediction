@@ -14,19 +14,24 @@ def load_raw_data(
     dimensions_of_datapoint: tuple,
     time_prediction: str,
     print_bool: bool = False,
+    precomputed: dict | None = None,
 ):
     """
     Load data from h5 file on data_path, but only the variables named in variables.get_ids() at time stamp variables.time
     Sets the values of each PhysicalVariable in variables to the loaded data.
+    Fields in `precomputed` (e.g. the ambient velocity) are taken from there instead of the file.
     """
     def fct_reshape(x):
         return x.reshape(dimensions_of_datapoint)
     data = {}
+    precomputed = precomputed or {}
 
     with h5py.File(data_path, "r") as file:
         for key in variables:  # properties
             try:
-                if "velocity" in key.lower():
+                if key in precomputed:
+                    data[key] = precomputed[key]
+                elif "velocity" in key.lower():
                     data[key] = torch.tensor(fct_reshape(np.array(file[time_prediction][key]))).float()
                 elif key == "Line Integral Convolution":
                     # Add line integral convolution

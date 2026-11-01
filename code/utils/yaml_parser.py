@@ -71,7 +71,6 @@ class UNetParameters(BaseModel):
     len_box: int
     train_loss: str
     bool_cutouts: bool
-    optimizer_switch: bool
     optimizer: str
     activation: str
 
@@ -107,7 +106,6 @@ class HoptParameters(BaseModel):
     len_box: list[int]
     train_loss: list[str]
     bool_cutouts: list[bool]
-    optimizer_switch: list[bool]
     optimizer: list[str]
     activation: list[str]
 

@@ -33,7 +33,7 @@ general_configuration:
       min_lr: 1e-6
     model_parameters:
       network: unet
-      inputs: [s, a, k, i]
+      inputs: [u, v, k, i]
       outputs: [x, y]
       batchsize: 20
       kernel_size: 3
@@ -47,7 +47,6 @@ general_configuration:
       len_box: 256
       train_loss: MSE
       bool_cutouts: true
-      optimizer_switch: false
       optimizer: AdamW
       activation: LeakyReLU
 
@@ -99,7 +98,6 @@ general_configuration:
       len_box: 256
       train_loss: Huber
       bool_cutouts: true
-      optimizer_switch: false
       optimizer: AdamW
       activation: LeakyReLU
 

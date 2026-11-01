@@ -197,7 +197,9 @@ def initialize_velocity_model(
     return model, model_dir
 
 
-def _run_preprocessing(inputs: list[str], outputs: list[str], base: Path, raw: Path, destination_path: Path) -> Path:
+def _run_preprocessing(
+    inputs: list[str], outputs: list[str], base: Path, raw: Path, destination_path: Path, device: str
+) -> Path:
     """Helper for repeated preprocessing directory setup and execution."""
     i_str, o_str = "".join(inputs), "".join(outputs)
     target_dir = get_data_prep_path(base, i_str, o_str, raw)
@@ -211,6 +213,7 @@ def _run_preprocessing(inputs: list[str], outputs: list[str], base: Path, raw: P
             "case": "train",
             "model": None,
             "destination": destination_path,
+            "device": device,
         }
     )
     return target_dir
@@ -236,8 +239,8 @@ def execute_streamline_pipeline(config: AppConfig, mode: str) -> None:
 
     # Preprocessing
     with TIMER.section("preprocessing"):
-        step1_dir = _run_preprocessing(step1_in, step1_out, prep_path, dataset_path, results_path)
-        step2_dir = _run_preprocessing(step2_in, step2_out, prep_path, dataset_path, results_path)
+        step1_dir = _run_preprocessing(step1_in, step1_out, prep_path, dataset_path, results_path, run_conf.device)
+        step2_dir = _run_preprocessing(step2_in, step2_out, prep_path, dataset_path, results_path, run_conf.device)
 
     # Initialization
     device = torch.device(run_conf.device)

@@ -18,7 +18,6 @@ def _apply_model_parameter_defaults(args: dict, parameter: UNetParameters) -> No
     args["activation_fct"] = parameter.activation
     args["norm"] = parameter.norm
     args["repeat_inner"] = parameter.repeat_inner
-    args["optimizer_switch"] = parameter.optimizer_switch
     args["optimizer"] = parameter.optimizer
     args["bool_cutouts"] = parameter.bool_cutouts
     args["batchsize"] = parameter.batchsize
@@ -41,7 +40,6 @@ def _suggest_hopt_params(trial: optuna.Trial, hopt: HoptParameters) -> dict:
         "activation_fct": trial.suggest_categorical("activation_fct", hopt.activation),
         "norm": trial.suggest_categorical("norm", hopt.norm),
         "repeat_inner": trial.suggest_categorical("repeat_inner", hopt.repeat_inner),
-        "optimizer_switch": trial.suggest_categorical("optimizer_switch", hopt.optimizer_switch),
         "optimizer": trial.suggest_categorical("optimizer", hopt.optimizer),
         "bool_cutouts": trial.suggest_categorical("bool_cutouts", hopt.bool_cutouts),
         "batchsize": trial.suggest_categorical("batchsize", hopt.batchsize),

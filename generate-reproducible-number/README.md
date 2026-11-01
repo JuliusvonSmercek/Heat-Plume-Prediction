@@ -27,10 +27,11 @@ tmux new-session -d -s paper-baseline \
 | Flag | Effect |
 |------|--------|
 | `--dry-run` | Print planned stages only |
-| `--only name1,name2` | Subset of runs |
-| `--variants rwpt-default` | Subset of variants (also `rwpt-high-res`, `rwpt-low-res`) |
+| `--only name1,name2` | Subset of runs, run in the given order (default: pred runs first, then true runs) |
+| `--variants rwpt-default,rwpt-low-res` | Subset of variants, run in the given order |
 | `--gpus 1,2` | GPUs to use, one job per GPU at a time (default: `GPUS` in the script) |
 | `--from-step2` | Reuse existing step1 models; rerun step2 → step3 |
+| `--from-step3` | Reuse existing step1/step2 output; rerun step3 training only (needs `timing/step2.yaml`, i.e. a finished step2). `timings.yaml` then only has `step3_train` in `wall_s`; the step2 tree stays in `timing/step2.yaml` |
 | `--reuse-step1 rwpt-default` | New pred_vel runs of the other variants copy that variant's step1 model (and `timing/step1_train.yaml`) instead of training it; step1 does not depend on the RWPT settings. The source variant runs first; on several GPUs a target waits until the source model exists. `timings.yaml` records `step1_source`. |
 | `--progress-bars` | Show tqdm bars (default: off, one log line per epoch) |
 | `--no-notify` | Do not send Pushover notifications |

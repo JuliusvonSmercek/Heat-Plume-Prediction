@@ -104,9 +104,9 @@ class DataToVisualize:
         match self.physical_property:
             case (
                 "Liquid X-Velocity [m_per_y]"
-                | "Liquid X-Velocity NoHP [m_per_y]"
                 | "Liquid Y-Velocity [m_per_y]"
-                | "Liquid Y-Velocity NoHP [m_per_y]"
+                | "Liquid X-Velocity Ambient [m_per_y]"
+                | "Liquid Y-Velocity Ambient [m_per_y]"
                 | "Liquid Z-Velocity [m_per_y]"
                 | "Liquid Pressure [Pa]"
                 | "Permeability X [m^2]"

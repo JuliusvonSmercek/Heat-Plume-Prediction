@@ -1,7 +1,9 @@
+from code.preprocessing.preparing_datasets import ambient_velocity
 from code.preprocessing.preparing_datasets import raw_data_loading as load
 from code.preprocessing.preparing_datasets.statistics import WelfordStatistics
 from code.preprocessing.transforms import ToTensorTransform, get_transforms, normalize
 from code.utils import logging as log  # noqa: F401
+from code.utils.timing import TIMER
 from code.utils.utils_args import is_empty, load_time_steps, load_yaml, save_yaml
 from pathlib import Path
 import re
@@ -102,10 +104,26 @@ def prepare_dataset(args: dict, info: dict = None):
     data_paths, runs = load.detect_datapoints(args["data_raw"])
     total = len(data_paths)
     print_bool = True
+    needs_ambient = any(key in (ambient_velocity.KEY_X, ambient_velocity.KEY_Y) for key in inputs + outputs)
+    if needs_ambient:
+        assert cell_size[0] == cell_size[1], f"Ambient velocity needs square cells, got {cell_size}"
+        sides = ambient_velocity.dirichlet_sides(args["data_raw"])
+        log.info(f"Ambient velocity from permeability and initial pressure, fixed pressure on {sides}")
     for data_path, run in tqdm(zip(data_paths, runs, strict=True), desc="Converting", total=total):
         time_prediction = get_time_prediction(data_path)
-        x = load.load_raw_data(data_path, time_init, inputs, dims, time_prediction, print_bool=print_bool)
-        y = load.load_raw_data(data_path, time_prediction, outputs, dims, time_prediction, print_bool=print_bool)
+        ambient = None
+        if needs_ambient:
+            with TIMER.section("ambient_velocity"):
+                ambient = ambient_velocity.cached_ambient_velocity(
+                    args["data_prep"].parent / ambient_velocity.CACHE_DIR,
+                    run, data_path, time_init, dims, cell_size[0], sides, args.get("device"),
+                )
+        x = load.load_raw_data(
+            data_path, time_init, inputs, dims, time_prediction, print_bool=print_bool, precomputed=ambient
+        )
+        y = load.load_raw_data(
+            data_path, time_prediction, outputs, dims, time_prediction, print_bool=print_bool, precomputed=ambient
+        )
         print_bool = False
         loc_hp = load.get_hp_location(x)
         x = transforms(x, loc_hp=loc_hp)
@@ -273,9 +291,9 @@ def prepare_dataset_for_sequence(args: dict, info: dict = None):
 def expand_property_names(properties: str):
     translation = {
         "x": "Liquid X-Velocity [m_per_y]",
-        "s": "Liquid X-Velocity NoHP [m_per_y]",
         "y": "Liquid Y-Velocity [m_per_y]",
-        "a": "Liquid Y-Velocity NoHP [m_per_y]",
+        "u": ambient_velocity.KEY_X,  # computed from permeability and initial pressure
+        "v": ambient_velocity.KEY_Y,
         "z": "Liquid Z-Velocity [m_per_y]",
         "p": "Liquid Pressure [Pa]",
         "k": "Permeability X [m^2]",

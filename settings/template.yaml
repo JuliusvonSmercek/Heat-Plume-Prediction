@@ -36,7 +36,8 @@ general_configuration:
       min_lr: 1e-6                          # Lower bound for learning rate
     model_parameters:                       # Neural Network configuration
       network: unet                         # Architecture type
-      inputs: [p, k, i]                     # Input channels (Pressure, Permeability, Heatpump Location)
+      inputs: [u, v, k, i]                     # Input channels (Pressure, Permeability, Heatpump Location); [u, v, k, i] uses the ambient velocity
+                                            # computed from k and the pressure gradient (GPU), cached in datasets_prep/<dataset>/ambient_velocity/
       outputs: [x, y]                       # Output channels (Velocity X, Velocity Y)
       batchsize: 20                         # Training batch size
       kernel_size: 5                        # Convolution kernel size
@@ -50,7 +51,6 @@ general_configuration:
       len_box: 256                          # Spatial dimension for cutouts
       train_loss: MSE                       # Loss function
       bool_cutouts: true                    # Enable cutout data augmentation
-      optimizer_switch: false               # Toggle to switch optimizers mid-training
       optimizer: Adam                       # Optimizer type
       activation: ReLU                      # Activation function
     hopt_parameters:                        # Hyperparameter Optimization search space
@@ -70,7 +70,6 @@ general_configuration:
       len_box: [1280, 640, 320, 160]
       train_loss: [MSE, MAE]
       bool_cutouts: [True, False]
-      optimizer_switch: [True, False]
       optimizer: [Adam, SGD]
       activation: [ReLU, Tanh, Sigmoid, LeakyReLU]
 
@@ -223,7 +222,6 @@ general_configuration:
       len_box: 256
       train_loss: Huber
       bool_cutouts: true
-      optimizer_switch: false
       optimizer: AdamW
       activation: ReLU
     # model_parameters:                     # Alternative RNN architecture
@@ -247,7 +245,6 @@ general_configuration:
       len_box: [1280, 640, 320, 160]
       train_loss: [MSE, MAE]
       bool_cutouts: [True, False]
-      optimizer_switch: [True, False]
       optimizer: [Adam, SGD]
       activation: [ReLU, Tanh, Sigmoid, LeakyReLU]
 

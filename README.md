@@ -14,6 +14,9 @@ A U-Net predicts the heterogeneous groundwater velocity field $\mathbf{v}(\mathb
 - inputs: Hydraulic pressure gradient $\nabla p$, Permeability field $k$, Heat pump locations $i$
 - outputs: X-velocity, Y-velocity
 
+Instead of $\nabla p$, step1 can take the ambient velocity without heat pumps as input (channels `u`, `v`, e.g.
+`[u, v, k, i]`). It is computed on the GPU from $k$ and the initial pressure during data preparation and cached.
+
 ### 2. Global Streamline Computation
 RWPT thermal prior (not a full PFLOTRAN run). The injection rate in the RWPT solver is scaled by `0.25` to align with PFLOTRAN ground truth.
 

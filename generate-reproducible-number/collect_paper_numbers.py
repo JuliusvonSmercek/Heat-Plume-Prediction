@@ -29,12 +29,12 @@ RESULTS_ROOT = ROOT / "results"
 DEFAULT_OUT = ROOT / "paper_numbers.yaml"
 
 RUN_ORDER = (
-    "seasonal-true_vel",
     "seasonal-pred_vel",
-    "steady-state-large-pred_vel",
-    "steady-state-large-true_vel",
     "steady-state-small-pred_vel",
+    "steady-state-large-pred_vel",
+    "seasonal-true_vel",
     "steady-state-small-true_vel",
+    "steady-state-large-true_vel",
 )
 VARIANTS = ("rwpt-high-res", "rwpt-default", "rwpt-low-res")
 

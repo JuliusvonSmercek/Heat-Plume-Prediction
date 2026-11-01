@@ -55,7 +55,6 @@ general_configuration:
       len_box: 256
       train_loss: MSE
       bool_cutouts: true
-      optimizer_switch: false
       optimizer: Adam
       activation: ReLU
 
@@ -106,7 +105,6 @@ general_configuration:
       len_box: 256
       train_loss: Huber
       bool_cutouts: true
-      optimizer_switch: false
       optimizer: AdamW
       activation: LeakyReLU
 
