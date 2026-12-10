@@ -1,27 +1,29 @@
 #!/usr/bin/env python3
-"""Run the pLGCNN paper cases at three RWPT budgets (high-res, default, low-res).
+"""Run the PT-LGCNN paper cases at three RWPT budgets (high-res, default, low-res).
 
 Configs: ``config/<variant>/<run>.yaml``; results: ``results/<variant>/<run>/``.
 
 Per (variant, run):
-  - no result folder: train step1 (pred_vel only) → step2 → step3; with ``--reuse-step1 <variant>``
-    pred_vel runs copy that variant's step1 model instead of training it (step1 does not depend
-    on the RWPT settings)
-  - folder without step3/measurements.yaml or timings.yaml: re-evaluate the existing models
-  - otherwise: skip
-``--from-step2`` re-runs step2 → step3 train on the existing step1 models; ``--from-step3`` re-runs
-only step3 train on the existing step2 output (e.g. after a step3 crash).
+  - complete (stage3/measurements.yaml and timings.yaml): skip
+  - trained models (stage3/model.pt, cnn_vel also stage1/cnn/model.pt): only the test run of these models
+  - otherwise (no folder, or an interrupted training): training phase on train + val (stage1 train unless
+    true_vel → stage2 train → stage3 train), then the test run (stage1 test unless true_vel → stage2 test →
+    stage3 test, only the test datapoints)
+``--stage1-only`` runs only stage1 (solver_vel / cnn_vel runs; continue later with ``--from-stage2``).
+``--from-stage2`` re-runs stage2 → stage3 train → test on the existing stage1 output; ``--from-stage3`` re-runs
+stage3 train → test on the existing stage2 output (e.g. after a stage3 crash).
 
 After every stage and run a short notification with the estimated remaining time is printed and,
 if ``<repo>/.pushover`` holds a Pushover URL, sent (``baseline_progress.py``).
 
-Steps with ``visualize: false`` are rendered afterwards by ``python -m code.plotting`` (untimed,
+Stages with ``visualize: false`` are rendered afterwards by ``python -m pt_lgcnn.plotting`` (untimed,
 ``render_s`` in ``timings.yaml``). Each call's ``timing.yaml`` is kept as ``timing/<stage>.yaml``;
 ``timings.yaml`` holds the wall clock per stage.
 
 Usage (repo root):
   .venv/bin/python generate-reproducible-number/run_paper_baseline.py [--dry-run]
 """
+
 from __future__ import annotations
 
 import argparse
@@ -53,22 +55,26 @@ if not PYTHON.is_file():
     PYTHON = Path(sys.executable)
 
 RUN_ORDER = (
-    "seasonal-pred_vel",
-    "steady-state-small-pred_vel",
-    "steady-state-large-pred_vel",
+    "full_dataset-cnn_vel",
+    "steady-state-large-cnn_vel",
+    "seasonal-cnn_vel",
+    "steady-state-small-cnn_vel",
+    "full_dataset-solver_vel",
+    "steady-state-large-solver_vel",
+    "seasonal-solver_vel",
+    "steady-state-small-solver_vel",
+    "full_dataset-true_vel",
+    "steady-state-large-true_vel",
     "seasonal-true_vel",
     "steady-state-small-true_vel",
-    "steady-state-large-true_vel",
 )
 VARIANTS = ("rwpt-high-res", "rwpt-default", "rwpt-low-res")
 
-# tqdm bars in the ``python -m code`` calls (``--progress-bars``).
+# tqdm bars in the ``python -m pt_lgcnn`` calls (``--progress-bars``).
 PROGRESS_BARS = False
 TIMINGS_FILE = "timings.yaml"
-# Copied by --reuse-step1: what step2 needs (model + normalization) plus the metrics.
-STEP1_REUSE_FILES = ("model.pt", "info.yaml", "measurements.yaml", "model_structure.txt")
-# "<variant>/<run>" of failed jobs (shared by the GPU workers).
-FAILED_RUNS: set[str] = set()
+# ``--stage1-epochs`` / ``--stage3-epochs``: override ``training.epochs`` of every config (None = the YAML value).
+EPOCHS: dict[str, int | None] = {"stage1": None, "stage3": None}
 
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
@@ -80,6 +86,7 @@ def now() -> str:
 
 def git_state() -> dict[str, Any]:
     """Commit of the code that produced the numbers; ``dirty`` = uncommitted changes to tracked files."""
+
     def git(*args: str) -> str:
         return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True).stdout.strip()
 
@@ -88,7 +95,7 @@ def git_state() -> dict[str, Any]:
 
 def _load_template(variant: str, run_name: str) -> dict:
     """Load ``config/<variant>/<run>.yaml`` with includes resolved."""
-    from code.utils.yaml_includes import load_yaml_with_includes
+    from pt_lgcnn.config.yaml_includes import load_yaml_with_includes
 
     path = CONFIG_ROOT / variant / f"{run_name}.yaml"
     if not path.is_file():
@@ -103,28 +110,30 @@ def _write_working_cfg(run_dir: Path, cfg: dict) -> Path:
     return path
 
 
-def _renders_images(cfg: dict, step: str) -> bool:
-    """``visualize`` of ``step``: images are rendered during the run."""
-    return bool(cfg.get("general_configuration", {}).get(step, {}).get("general", {}).get("visualize", False))
+def _renders_images(cfg: dict, stage: str) -> bool:
+    """``visualize`` of ``stage``: images are rendered during the run."""
+    return bool(cfg.get("general_configuration", {}).get(stage, {}).get("general", {}).get("visualize", False))
 
 
-def _prepare_test_metrics(cfg: dict, step: str) -> None:
-    """Evaluate on full fields with batch size 1."""
-    mp = cfg["general_configuration"][step]["model_parameters"]
-    mp["batchsize"] = 1
-    mp["bool_cutouts"] = False
+def _prepare_test_metrics(cfg: dict) -> None:
+    """Evaluate the U-Nets on full fields with batch size 1."""
+    for stage in ("stage1", "stage3"):
+        mp = cfg["general_configuration"][stage].get("model_parameters")
+        if mp is not None:
+            mp["batchsize"] = 1
+            mp["bool_cutouts"] = False
 
 
-def render_specs(step_dir: Path) -> None:
-    """Render all plot specs (npy + yaml) below ``step_dir`` to images."""
-    subprocess.run([str(PYTHON), "-m", "code.plotting", str(step_dir)], cwd=str(REPO), check=True)
+def render_specs(stage_dir: Path) -> None:
+    """Render all plot specs (npy + yaml) below ``stage_dir`` to images."""
+    subprocess.run([str(PYTHON), "-m", "pt_lgcnn.plotting", str(stage_dir)], cwd=str(REPO), check=True)
 
 
 def run_code(cfg_path: Path) -> None:
     env = os.environ.copy()
     if not PROGRESS_BARS:
         env.setdefault("TQDM_DISABLE", "1")  # tqdm treats any non-empty value as "disable"
-    subprocess.run([str(PYTHON), "-m", "code", str(cfg_path)], cwd=str(REPO), check=True, env=env)
+    subprocess.run([str(PYTHON), "-m", "pt_lgcnn", str(cfg_path)], cwd=str(REPO), check=True, env=env)
 
 
 class JobRunner:
@@ -135,9 +144,9 @@ class JobRunner:
         gpu: int,
         dry_run: bool = False,
         *,
-        from_step2: bool = False,
-        from_step3: bool = False,
-        step1_source: str | None = None,
+        from_stage2: bool = False,
+        from_stage3: bool = False,
+        stage1_only: bool = False,
         progress: Progress | None = None,
     ):
         self.variant = variant
@@ -145,28 +154,30 @@ class JobRunner:
         self.gpu = gpu
         self.device = f"cuda:{gpu}"
         self.dry_run = dry_run
-        self.from_step2 = from_step2
-        self.from_step3 = from_step3
-        self.step1_source = step1_source if step1_source != variant else None
+        self.from_stage2 = from_stage2
+        self.from_stage3 = from_stage3
+        self.stage1_only = stage1_only
         self.run_dir = RESULTS_ROOT / variant / run_name
         self.timings: dict[str, int] = {}
         self.render_timings: dict[str, int] = {}
-        self.unrendered_steps: set[str] = set()  # steps that ran with visualize: false
+        self.unrendered_stages: set[str] = set()  # stages that ran with visualize: false
         self.mode = "unknown"
         self.progress = progress
 
     def planned_stages(self) -> list[str]:
         """Timed stages ``run`` will execute (same decision as ``run``)."""
-        pred = self.use_velocity_model()
-        if self.from_step3:
-            return ["step3_train"]
-        if self.from_step2 or (not self.run_dir.exists() and (self.step1_source or not pred)):
-            return ["step2", "step3_train"]
-        if not self.run_dir.exists():
-            return ["step1_train", "step2", "step3_train"]
+        stage1 = ["stage1"] if self.needs_stage1() else []
+        if self.stage1_only:
+            return stage1
+        if self.from_stage3:
+            return ["stage3_train", "test"]
+        if self.from_stage2:
+            return ["stage2", "stage3_train", "test"]
         if self.is_complete():
             return []
-        return (["step1_test"] if pred else []) + ["step3_test"]
+        if self.has_models():
+            return ["test"]
+        return stage1 + ["stage2", "stage3_train", "test"]
 
     def _invoke(self, cfg: dict, stage: str) -> None:
         cfg = copy.deepcopy(cfg)
@@ -201,43 +212,62 @@ class JobRunner:
         if self.progress is not None and not self.dry_run:
             self.progress.stage_done(self.variant, self.run_name, stage, self.timings[stage])
 
-    def render_step(self, step: str) -> None:
-        """Render ``<run>/<step>`` (untimed) if that step ran with ``visualize: false``; failures only warn."""
-        if step not in self.unrendered_steps:
+    def render_stage(self, stage: str) -> None:
+        """Render ``<run>/<stage>`` (untimed) if that stage ran with ``visualize: false``; failures only warn."""
+        if stage not in self.unrendered_stages:
             return
-        self.unrendered_steps.discard(step)
-        step_dir = self.run_dir / step
+        self.unrendered_stages.discard(stage)
+        stage_dir = self.run_dir / stage
         if self.dry_run:
-            print(f"[dry-run] {self.variant}/{self.run_name} render {step_dir}", flush=True)
+            print(f"[dry-run] {self.variant}/{self.run_name} render {stage_dir}", flush=True)
             return
         t0 = time.time()
         try:
-            render_specs(step_dir)
+            render_specs(stage_dir)
         except subprocess.CalledProcessError as exc:
-            print(f"WARN  rendering {step_dir} failed: {exc}", flush=True)
-        self.render_timings[step] = int(round(time.time() - t0))
+            print(f"WARN  rendering {stage_dir} failed: {exc}", flush=True)
+        self.render_timings[stage] = self.render_timings.get(stage, 0) + int(round(time.time() - t0))  # train + test
 
     def _cfg_with_pipeline(self, pipeline: list[dict]) -> dict:
         cfg = _load_template(self.variant, self.run_name)
         cfg["run_configuration"]["pipeline"] = pipeline
         cfg["run_configuration"]["device"] = self.device
+        for stage, epochs in EPOCHS.items():
+            training = cfg["general_configuration"][stage].get("training")
+            if epochs is not None and training is not None:
+                training["epochs"] = epochs
         for action in pipeline:
-            for step in action:
-                if step in ("step1", "step2", "step3") and not _renders_images(cfg, step):
-                    self.unrendered_steps.add(step)
+            for stage in action:
+                if stage in ("stage1", "stage2", "stage3") and not _renders_images(cfg, stage):
+                    self.unrendered_stages.add(stage)
         return cfg
 
-    def use_velocity_model(self) -> bool:
-        cfg = _load_template(self.variant, self.run_name)
-        return bool(cfg["run_configuration"].get("use_velocity_model"))
+    def velocity_source(self) -> str:
+        return _load_template(self.variant, self.run_name)["run_configuration"]["velocity_source"]
+
+    def needs_stage1(self) -> bool:
+        """``velocity_source: solver | cnn``: stage2 reads the stage1 velocities (solver_vel, cnn_vel)."""
+        return self.velocity_source() != "truth"
 
     def is_complete(self) -> bool:
-        return (self.run_dir / "step3" / "measurements.yaml").is_file() and (self.run_dir / TIMINGS_FILE).is_file()
+        return (self.run_dir / "stage3" / "measurements.yaml").is_file() and (self.run_dir / TIMINGS_FILE).is_file()
+
+    def models(self) -> list[Path]:
+        """The trained U-Nets the test run loads."""
+        models = [self.run_dir / "stage3" / "model.pt"]
+        if self.velocity_source() == "cnn":
+            models.append(self.run_dir / "stage1" / "cnn" / "model.pt")
+        return models
+
+    def has_models(self) -> bool:
+        return all(model.is_file() for model in self.models())
 
     def write_timings(self) -> None:
         if self.dry_run:
             return
         timing_dir = self.run_dir / "timing"
+        timings_path = self.run_dir / TIMINGS_FILE
+        previous = (yaml.safe_load(timings_path.read_text()) or {}) if timings_path.is_file() else {}
         payload = {
             "run": self.run_name,
             "variant": self.variant,
@@ -245,136 +275,100 @@ class JobRunner:
             "mode": self.mode,
             "finished_at": now(),
             "git": git_state(),
-            "wall_s": self.timings,
-            **({"step1_source": self.step1_source} if self.mode == "reuse_step1" else {}),
-            "render_s": self.render_timings,  # untimed image rendering, not part of wall_s stages
+            # stages of earlier calls (e.g. stage1 before --from-stage2) are kept; "total" is this call's
+            "wall_s": {**previous.get("wall_s", {}), **self.timings},
+            "render_s": {**previous.get("render_s", {}), **self.render_timings},  # untimed image rendering
             "timing_files": sorted(p.name for p in timing_dir.glob("*.yaml")) if timing_dir.is_dir() else [],
         }
         self.run_dir.mkdir(parents=True, exist_ok=True)
-        (self.run_dir / TIMINGS_FILE).write_text(yaml.safe_dump(payload, sort_keys=False))
+        timings_path.write_text(yaml.safe_dump(payload, sort_keys=False))
 
-    def _test_step(self, step: str, *, timed_name: str) -> None:
-        cfg = self._cfg_with_pipeline([{step: "test"}])
-        _prepare_test_metrics(cfg, step)
-        self._timed(timed_name, cfg)
+    def _test_run(self) -> None:
+        """One call: every stage in mode test (only the test datapoints, recomputed; the models are loaded)."""
+        pipeline = ([{"stage1": "test"}] if self.needs_stage1() else []) + [{"stage2": "test"}, {"stage3": "test"}]
+        cfg = self._cfg_with_pipeline(pipeline)
+        _prepare_test_metrics(cfg)
+        self._timed("test", cfg)
 
-    def _run_step2(self) -> None:
-        self._timed("step2", self._cfg_with_pipeline([{"clean": "results-step2"}, {"step2": "run"}]))
+    def _run_stage2(self) -> None:
+        self._timed("stage2", self._cfg_with_pipeline([{"clean": "results-stage2"}, {"stage2": "train"}]))
+
+    def _run_stage1(self) -> None:
+        self._timed("stage1", self._cfg_with_pipeline([{"clean": "results-stage1"}, {"stage1": "train"}]))
+        self.render_stage("stage1")
+
+    def _run_stage3_train(self) -> None:
+        self._timed(
+            "stage3_train",
+            self._cfg_with_pipeline([{"clean": "results-stage3"}, {"stage3": "train"}]),
+        )
+        self.render_stage("stage3")
+
+    def _require_stage1(self) -> None:
+        velocities = self.run_dir / "stage1" / self.velocity_source() / "velocity"
+        if self.needs_stage1() and not self.dry_run and not (velocities.is_dir() and any(velocities.iterdir())):
+            raise FileNotFoundError(f"Missing {velocities} (solver_vel / cnn_vel need stage1; run with --stage1-only first)")
 
     def run_full(self) -> None:
         if not self.dry_run:
             self.run_dir.mkdir(parents=True, exist_ok=True)
-            (self.run_dir / "data_prep").mkdir(parents=True, exist_ok=True)
-        use_vel = self.use_velocity_model()
+        if self.needs_stage1():
+            self._run_stage1()
+        self._run_stage2()
+        self.render_stage("stage2")
+        self._run_stage3_train()
+        self._test_and_render()
 
-        if use_vel:
-            self._timed(
-                "step1_train",
-                self._cfg_with_pipeline([{"step1": "train"}]),
-            )
-            self.render_step("step1")
-
-        self._run_step2()
-        self.render_step("step2")
-        self._timed(
-            "step3_train",
-            self._cfg_with_pipeline([{"clean": "results-step3"}, {"step3": "train"}]),
-        )
-        self.render_step("step3")
-
-    def _copy_step1(self) -> None:
-        """Copy the step1 model (and its training timing) of the same run in ``step1_source``."""
-        src = RESULTS_ROOT / self.step1_source / self.run_name
-        model = src / "step1" / "model.pt"
-        if self.dry_run:
-            print(f"[dry-run] {self.variant}/{self.run_name} copy step1 from {src}", flush=True)
-            return
-        # On several GPUs the source run may still be training: wait while it is in progress.
-        while (
-            not model.is_file()
-            and src.is_dir()
-            and not (src / TIMINGS_FILE).is_file()
-            and f"{self.step1_source}/{self.run_name}" not in FAILED_RUNS
-        ):
-            time.sleep(60)
-        if not model.is_file():
-            raise FileNotFoundError(f"Missing {model}; run --variants {self.step1_source} first")
-        (self.run_dir / "step1").mkdir(parents=True, exist_ok=True)
-        for name in STEP1_REUSE_FILES:
-            if (src / "step1" / name).is_file():
-                shutil.copy2(src / "step1" / name, self.run_dir / "step1" / name)
-        if (src / "timing" / "step1_train.yaml").is_file():
-            (self.run_dir / "timing").mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src / "timing" / "step1_train.yaml", self.run_dir / "timing" / "step1_train.yaml")
-
-    def run_reuse_step1(self) -> None:
-        self._copy_step1()
-        if not self.dry_run:
-            (self.run_dir / "data_prep").mkdir(parents=True, exist_ok=True)
-        self._run_step2()
-        self.render_step("step2")
-        self._timed(
-            "step3_train",
-            self._cfg_with_pipeline([{"clean": "results-step3"}, {"step3": "train"}]),
-        )
-        self.render_step("step3")
-
-    def run_test_only(self) -> None:
-        use_vel = self.use_velocity_model()
-        if use_vel:
-            if not (self.run_dir / "step1" / "model.pt").is_file():
-                raise FileNotFoundError(f"Missing {self.run_dir / 'step1' / 'model.pt'} for test-only")
-            self._test_step("step1", timed_name="step1_test")
-            self.render_step("step1")
-        if not (self.run_dir / "step3" / "model.pt").is_file():
-            raise FileNotFoundError(f"Missing {self.run_dir / 'step3' / 'model.pt'} for test-only")
-        self._test_step("step3", timed_name="step3_test")
-        self.render_step("step3")
-
-    def run_from_step2(self) -> None:
-        """Reuse existing step1 (if any); re-run step2 → step3 train."""
+    def run_stage1_only(self) -> None:
         if not self.dry_run:
             self.run_dir.mkdir(parents=True, exist_ok=True)
-            (self.run_dir / "data_prep").mkdir(parents=True, exist_ok=True)
-        if self.use_velocity_model() and not (self.run_dir / "step1" / "model.pt").is_file():
-            raise FileNotFoundError(
-                f"Missing {self.run_dir / 'step1' / 'model.pt'} for --from-step2 (pred_vel needs step1)"
-            )
-        self._run_step2()
-        self.render_step("step2")
-        self._timed(
-            "step3_train",
-            self._cfg_with_pipeline([{"clean": "results-step3"}, {"step3": "train"}]),
-        )
-        self.render_step("step3")
+        self._run_stage1()
 
-    def run_from_step3(self) -> None:
-        """Reuse existing step1/step2 output; re-run step3 train only."""
-        step2_timing = self.run_dir / "timing" / "step2.yaml"  # written only after step2 succeeded
-        if not step2_timing.is_file():
-            raise FileNotFoundError(f"Missing {step2_timing} for --from-step3 (step2 did not finish)")
-        self._timed(
-            "step3_train",
-            self._cfg_with_pipeline([{"clean": "results-step3"}, {"step3": "train"}]),
-        )
-        self.render_step("step3")
+    def run_test_only(self) -> None:
+        self._test_and_render()
+
+    def _test_and_render(self) -> None:
+        self._test_run()
+        for stage in ("stage1", "stage2", "stage3"):
+            self.render_stage(stage)
+
+    def run_from_stage2(self) -> None:
+        """Reuse the existing stage1 output; re-run stage2 → stage3 train → test."""
+        if not self.dry_run:
+            self.run_dir.mkdir(parents=True, exist_ok=True)
+        self._require_stage1()
+        self._run_stage2()
+        self.render_stage("stage2")
+        self._run_stage3_train()
+        self._test_and_render()
+
+    def run_from_stage3(self) -> None:
+        """Reuse the existing stage1 / stage2 output; re-run stage3 train → test."""
+        stage2_timing = self.run_dir / "timing" / "stage2.yaml"  # written only after stage2 succeeded
+        if not stage2_timing.is_file():
+            raise FileNotFoundError(f"Missing {stage2_timing} for --from-stage3 (stage2 did not finish)")
+        self._run_stage3_train()
+        self._test_and_render()
 
     def run(self) -> str:
         label = f"{self.variant}/{self.run_name}"
-        if self.from_step3:
-            self.mode, action, note = "from_step3", self.run_from_step3, ""
-        elif self.from_step2:
-            self.mode, action, note = "from_step2", self.run_from_step2, ""
-        elif not self.run_dir.exists() and self.step1_source and self.use_velocity_model():
-            self.mode, action, note = "reuse_step1", self.run_reuse_step1, f" (step1 from {self.step1_source})"
-        elif not self.run_dir.exists():
-            self.mode, action, note = "full", self.run_full, ""
+        if self.stage1_only and not self.needs_stage1():
+            print(f"SKIP  {label} (no stage1 for velocity_source: truth)", flush=True)
+            return f"skip:{label}"
+        if self.stage1_only:
+            self.mode, action = "stage1_only", self.run_stage1_only
+        elif self.from_stage3:
+            self.mode, action = "from_stage3", self.run_from_stage3
+        elif self.from_stage2:
+            self.mode, action = "from_stage2", self.run_from_stage2
         elif self.is_complete():
             print(f"SKIP  {label}", flush=True)
             return f"skip:{label}"
-        else:
-            self.mode, action, note = "test_only", self.run_test_only, ""
-        print(f"{self.mode.upper()}  {label} on {self.device}{note}", flush=True)
+        elif self.has_models():
+            self.mode, action = "test_only", self.run_test_only
+        else:  # no folder or an interrupted training: the cleans of each call start the stages from scratch
+            self.mode, action = "full", self.run_full
+        print(f"{self.mode.upper()}  {label} on {self.device}", flush=True)
         t0 = time.time()
         action()
         self.timings["total"] = int(round(time.time() - t0))
@@ -389,9 +383,9 @@ def _worker(
     results: list,
     lock: threading.Lock,
     *,
-    from_step2: bool = False,
-    from_step3: bool = False,
-    step1_source: str | None = None,
+    from_stage2: bool = False,
+    from_stage3: bool = False,
+    stage1_only: bool = False,
     progress: Progress | None = None,
 ) -> None:
     while True:
@@ -402,8 +396,14 @@ def _worker(
         t0 = time.time()
         try:
             status = JobRunner(
-                variant, run_name, gpu, dry_run=dry_run, from_step2=from_step2, from_step3=from_step3,
-                step1_source=step1_source, progress=progress,
+                variant,
+                run_name,
+                gpu,
+                dry_run=dry_run,
+                from_stage2=from_stage2,
+                from_stage3=from_stage3,
+                stage1_only=stage1_only,
+                progress=progress,
             ).run()
             with lock:
                 results.append({"status": status, "gpu": gpu, "ok": True})
@@ -419,7 +419,6 @@ def _worker(
                         "error": str(exc),
                     }
                 )
-            FAILED_RUNS.add(f"{variant}/{run_name}")
             print(f"FAIL  {variant}/{run_name} on cuda:{gpu}: {exc}", flush=True)
             if progress is not None and not dry_run:
                 progress.job_done(variant, run_name, "fail", time.time() - t0, error=str(exc))
@@ -431,21 +430,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run the paper baseline")
     parser.add_argument("--dry-run", action="store_true", help="Print planned actions only")
     parser.add_argument(
-        "--from-step2",
+        "--stage1-only",
         action="store_true",
-        help="Skip step1; re-run step2 → step3 train (reuse existing step1 models)",
+        help="Run only stage1 (Darcy solve / U-Net) of the solver_vel and cnn_vel runs; continue with --from-stage2",
     )
     parser.add_argument(
-        "--from-step3",
+        "--from-stage2",
         action="store_true",
-        help="Skip step1 and step2; re-run step3 train only (reuse existing step2 output)",
+        help="Skip stage1; re-run stage2 → stage3 train → test (reuse the existing stage1 output)",
     )
     parser.add_argument(
-        "--reuse-step1",
-        type=str,
-        default="",
-        metavar="VARIANT",
-        help="New pred_vel runs copy step1 from this variant instead of training it (e.g. rwpt-default)",
+        "--from-stage3",
+        action="store_true",
+        help="Skip stage1 and stage2; re-run stage3 train → test (reuse the existing stage2 output)",
     )
     parser.add_argument(
         "--only",
@@ -475,9 +472,22 @@ def main() -> None:
         default="",
         help="Comma-separated variants, run in this order (default: all VARIANTS)",
     )
+    parser.add_argument(
+        "--stage1-epochs",
+        type=int,
+        default=None,
+        help="Override stage1 training.epochs (U-Net of cnn_vel) of every config (default: the YAML value)",
+    )
+    parser.add_argument(
+        "--stage3-epochs",
+        type=int,
+        default=None,
+        help="Override stage3 training.epochs of every config (default: the YAML value)",
+    )
     args = parser.parse_args()
     global PROGRESS_BARS
     PROGRESS_BARS = args.progress_bars
+    EPOCHS.update(stage1=args.stage1_epochs, stage3=args.stage3_epochs)
 
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
@@ -489,24 +499,24 @@ def main() -> None:
         unknown = [x for x in given if x not in known]
         if unknown:
             parser.error(f"{name}: unknown {unknown}")
-    if args.from_step2 and args.from_step3:
-        parser.error("--from-step2 and --from-step3 are mutually exclusive")
+    if sum((args.stage1_only, args.from_stage2, args.from_stage3)) > 1:
+        parser.error("--stage1-only, --from-stage2 and --from-stage3 are mutually exclusive")
     gpus = [int(s) for s in args.gpus.split(",") if s.strip()] or list(GPUS)
-    step1_source = args.reuse_step1.strip() or None
-    if step1_source is not None:
-        if step1_source not in VARIANTS:
-            parser.error(f"--reuse-step1: unknown variant {step1_source!r}")
-        # the source variant trains its step1 models first
-        variants.sort(key=lambda v: v != step1_source)
 
     job_q: queue.Queue = queue.Queue()
     plans: dict[tuple[str, str], list[str]] = {}
     for variant in variants:
         for run_name in runs:
+            if not (CONFIG_ROOT / variant / f"{run_name}.yaml").is_file():
+                continue  # e.g. high-res / low-res have only the true_vel runs
             job_q.put((variant, run_name))
             plans[(variant, run_name)] = JobRunner(
-                variant, run_name, gpus[0], from_step2=args.from_step2, from_step3=args.from_step3,
-                step1_source=step1_source,
+                variant,
+                run_name,
+                gpus[0],
+                from_stage2=args.from_stage2,
+                from_stage3=args.from_stage3,
+                stage1_only=args.stage1_only,
             ).planned_stages()
     notifier = Notifier(REPO / ".pushover", enabled=not (args.dry_run or args.no_notify))
     progress = Progress(plans, len(gpus), notifier)
@@ -514,8 +524,8 @@ def main() -> None:
     git = git_state()
     print(
         f"paper baseline  commit={git['commit'][:10]}{' (DIRTY)' if git['dirty'] else ''}  "
-        f"GPUS={gpus}  jobs={job_q.qsize()}  from_step2={args.from_step2}  from_step3={args.from_step3}  "
-        f"reuse_step1={step1_source}  "
+        f"GPUS={gpus}  jobs={job_q.qsize()}  stage1_only={args.stage1_only}  from_stage2={args.from_stage2}  "
+        f"from_stage3={args.from_stage3}  "
         f"results={RESULTS_ROOT}  notify={'on' if notifier.url else 'off'}",
         flush=True,
     )
@@ -530,9 +540,9 @@ def main() -> None:
             target=_worker,
             args=(gpu, job_q, args.dry_run, results, lock),
             kwargs={
-                "from_step2": args.from_step2,
-                "from_step3": args.from_step3,
-                "step1_source": step1_source,
+                "from_stage2": args.from_stage2,
+                "from_stage3": args.from_stage3,
+                "stage1_only": args.stage1_only,
                 "progress": progress,
             },
             daemon=True,

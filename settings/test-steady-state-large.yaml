@@ -1,32 +1,60 @@
-# Minimal steady-state smoke config (1 epoch, 2 RUNs, tiny streamlines).
-# Prep expects tests/heatplume_steady_smoke/datasets/steady-state-large
+# Minimal steady-state smoke config (1 epoch, 2 RUNs, tiny RWPT).
+# Expects tests/heatplume_steady_smoke/datasets/steady-state-large
 # with RUN_1, RUN_2 (+ inputs/) — created by the unittest helper.
-# Full step2/3 on this 2560^2 / 100-HP dataset needs CUDA; the unittest runs step1-only on CPU.
+# Exercises velocity_source: solver (stage1 Darcy solve → stage2 → stage3); 2560^2 / 100 HPs, so the unittest needs CUDA.
 run_configuration:
   run_name: steady_smoke
   dataset: steady-state-large
   seed: 2406
   device: cpu
-  use_velocity_model: false
+  velocity_source: solver
 
   pipeline:
-    - clean: data_prep
-    - clean: results-step1
-    - clean: results-step2
-    - step1: train
-    - step2: run
-    - clean: results-step3
-    - step3: train
+    - clean: results-stage1
+    - clean: results-stage2
+    - stage1: train
+    - stage2: train
+    - clean: results-stage3
+    - stage3: train
+    - stage1: test
+    - stage2: test
+    - stage3: test
 
 general_configuration:
-  step1:
-    datapoints:
-      train: [0]
-      validation: [1]
-      test: [1]
+  physical_parameters:
+    duration_years: 27.5
+    porosity_frac: 0.25
+    rock_density_kg_per_m3: 2800.0
+    rock_specific_heat_J_per_kgK: 2000.0
+    water_density_kg_per_m3: 1000.0
+    water_specific_heat_J_per_kgK: 4180.0
+    thermal_conductivity_wet_W_per_mK: 1.0
+    thickness_aquifer_m: 1.0
+    longitudinal_dispersivity_m: 1.0
+    transverse_dispersivity_h_m: 0.1
+    ambient_temperature_C: 10.6
+    temperature_spread_C: 5.0
+    injection_temperature_C:
+      time_unit: year
+      values:
+        0.0: 15.6
+        1.0: 15.6
+    injection_rate_m3_per_s:
+      time_unit: year
+      values:
+        0.0: 0.00024
+        1.0: 0.00024
+
+  datapoints:
+    train: [0]
+    validation: [1]
+    test: [1]
+
+  stage1:                                    # velocity with the wells: Darcy solver (solver) or U-Net (cnn)
     general:
       visualize: false
       visualize_epochs: false
+    # U-Net p, k, i -> x, y (the former stage1), used only with velocity_source: cnn
     training:
       epochs: 1
       scheduler: ReduceLROnPlateau
@@ -39,7 +67,6 @@ general_configuration:
       threshold: 1e-3
       min_lr: 1e-6
     model_parameters:
-      network: unet
       inputs: [p, k, i]
       outputs: [x, y]
       batchsize: 1
@@ -49,7 +76,7 @@ general_configuration:
       stride: 1
       dilation: 1
       norm: batchnorm
-      repeat_inner: false
+      repeat_inner: true
       skip_per_dir: 16
       len_box: 256
       train_loss: MSE
@@ -57,42 +84,13 @@ general_configuration:
       optimizer: Adam
       activation: ReLU
 
-  step2:
+  stage2:
     general:
       visualize: true
       samples: 8
       max_steps_per_day: 0.0004
-    physical_parameters:
-      resolution_m: 5.0
-      duration_years: 27.5
-      porosity_frac: 0.25
-      rock_density_kg_per_m3: 2800.0
-      rock_specific_heat_J_per_kgK: 2000.0
-      water_density_kg_per_m3: 1000.0
-      water_specific_heat_J_per_kgK: 4180.0
-      thermal_conductivity_dry_W_per_mK: 0.65
-      thermal_conductivity_wet_W_per_mK: 1.0
-      thickness_aquifer_m: 1.0
-      longitudinal_dispersivity_m: 1.0
-      transverse_dispersivity_h_m: 0.1
-      ambient_temperature_C: 10.6
-      temperature_spread_C: 5.0
-      injection_temperature_C:
-        time_unit: year
-        values:
-          0.0: 15.6
-          1.0: 15.6
-      injection_rate_m3_per_s:
-        time_unit: year
-        values:
-          0.0: 0.00024
-          1.0: 0.00024
 
-  step3:
-    datapoints:
-      train: [0]
-      validation: [1]
-      test: [1]
+  stage3:
     general:
       visualize: false
       visualize_epochs: false
@@ -108,7 +106,6 @@ general_configuration:
       threshold: 1e-3
       min_lr: 1e-6
     model_parameters:
-      network: unet
       inputs: [p, k, i, x, y, 7]
       outputs: [t]
       batchsize: 1
@@ -128,5 +125,4 @@ general_configuration:
 
 paths:
   datasets_raw: ../../datasets
-  datasets_prep: ./tests/heatplume_steady_smoke/datasets_prep
   results: ./tests/heatplume_steady_smoke/results

@@ -3,41 +3,146 @@ run_configuration:
   dataset: template_dataset                 # Identifier for the dataset to load
   seed: 2406                                # Random seed to ensure reproducible results
   device: cuda:0                            # Compute device ('cpu', 'cuda:0', 'cuda:1', etc.)
-  use_velocity_model: true                  # If true, uses model to calculate velocities; otherwise loads optimal velocities
+  velocity_source: solver                   # stage2/3 velocities: solver (stage1 Darcy solve), cnn (stage1 U-Net) or truth (PFLOTRAN, no stage1)
 
-  pipeline:                                 # Ordered list of actions (run top→bottom; full LGCNN or isolated steps)
-    - clean: data_prep                      # Deletes prepared dataset cache for this run's dataset
-    - clean: results-step1                  # Deletes step1 results including trained velocity model
-    - clean: results-step2                  # Deletes step2 results (streamline / RWPT priors)
-    - clean: results-step3                  # Deletes step3 results including trained temperature model
-    - step1: train                          # Train velocity model [options: test, train, hopt, finetune]
-    - step2: run                            # Physics-based calculation of stochastic streamline fields (+ RWPT thermal prior) [options: run]
-    - step3: train                          # Train temperature model [options: test, train, hopt, finetune]
+  pipeline:                                 # Ordered list of actions (run top→bottom; full PT-LGCNN or isolated stages)
+                                            # Mode train (any stage): only train + val; mode test: only the test datapoints,
+                                            # recomputed (models are loaded). Training first, then all tests.
+    - clean: results-stage1                  # Deletes stage1/<velocity_source>/ (the other method and stage1/ambient_velocity/ stay)
+    - clean: results-stage2                  # Deletes stage2 results (RWPT priors + plot specs)
+    - clean: results-stage3                  # Deletes stage3 results including trained temperature model
+    - stage1: train                          # solver: Darcy velocity with the wells [options: train, test]; cnn: U-Net [options: train, test, hopt]
+    - stage2: train                          # RWPT thermal prior for train + val [options: train, test]
+    - stage3: train                          # Train temperature model on train + val (normalization from train + val) [options: test, train, hopt, finetune]
+    - stage1: test                           # Test velocities (solver: solved, cnn: predicted)
+    - stage2: test                           # Test priors from the test velocities
+    - stage3: test                           # Evaluate the trained model on the test split only (train never reads it)
 
 general_configuration:
-  step1:
-    datapoints:                             # Explicit RUN_* index lists only (no automatic train/val/test split)
-      validation: [0, 1]                    # Indices of data points used for validation
-      test: [2, 3]                          # Indices of data points used for test
-      train: [4, 5]                         # Indices of data points used for training
+  physical_parameters:                    # Constants defining the physical environment
+    duration_years: 27.5                  # Total simulation duration
+    porosity_frac: 0.25                   # Rock porosity fraction
+    rock_density_kg_per_m3: 2800.0        # Density of the solid matrix
+    rock_specific_heat_J_per_kgK: 2000.0  # Specific heat capacity of rock
+    water_density_kg_per_m3: 1000.0       # Density of the fluid
+    water_specific_heat_J_per_kgK: 4180.0 # Specific heat capacity of water
+    thermal_conductivity_wet_W_per_mK: 1.0 # Thermal conductivity of wet rock
+    thickness_aquifer_m: 5.0              # Aquifer vertical thickness for stage2; needed only where the data has no thickness field (PFLOTRAN), omit it for DaRUS
+    longitudinal_dispersivity_m: 5.0      # Dispersivity along flow direction
+    transverse_dispersivity_h_m: 0.5      # Dispersivity perpendicular to flow
+    ambient_temperature_C: 10.6           # Background temperature
+    temperature_spread_C: 5.0             # Temperature spread for heat pump
+    injection_temperature_C:              # Time-variant Injection Temperature Profile
+      time_unit: year
+      values:                             # Key: Time fraction (year), Value: Temp (C)
+        0.00000: 5.6
+        0.02740: 5.6
+        0.05479: 5.6
+        0.08219: 5.6
+        0.10959: 5.6
+        0.13699: 5.6
+        0.16438: 5.6
+        0.19178: 5.6
+        0.21918: 5.6
+        0.24658: 5.6
+        0.27397: 5.6
+        0.30137: 5.6
+        0.32877: 15.6                     # Start of seasonal heating phase
+        0.35616: 15.6
+        0.38356: 15.6
+        0.41096: 15.6
+        0.43836: 15.6
+        0.46575: 15.6
+        0.49315: 15.6
+        0.52055: 15.6
+        0.54795: 15.6
+        0.57534: 15.6
+        0.60274: 15.6
+        0.63014: 15.6
+        0.65753: 15.6
+        0.68493: 15.6
+        0.71233: 15.6
+        0.73973: 5.6                      # Return to cooling phase
+        0.76712: 5.6
+        0.79452: 5.6
+        0.82192: 5.6
+        0.84932: 5.6
+        0.87671: 5.6
+        0.90411: 5.6
+        0.93151: 5.6
+        0.95890: 5.6
+        0.98630: 5.6
+        1.00000: 5.6
+    injection_rate_m3_per_s:              # Must match VampireMan/PFLOTRAN injection schedule for this dataset
+      time_unit: year
+      values:                             # Key: Time fraction (year), Value: Flow rate (m3/s)
+        0.00000: 0.0013300686453449914
+        0.02740: 0.0013381589703715733
+        0.05479: 0.0014426100029950762
+        0.08219: 0.0013013673920304952
+        0.10959: 0.0010032388263792999
+        0.13699: 0.0008635786471559158
+        0.16438: 0.0006709114328722228
+        0.19178: 0.0008131867795603625
+        0.21918: 0.0006823074902020868
+        0.24658: 0.0004679526207516612
+        0.27397: 0.0005373136952713894
+        0.30137: 0.00040749698817571105
+        0.32877: 0.001424995901086334
+        0.35616: 0.0012982453682746015
+        0.38356: 0.0019039079530458643
+        0.41096: 0.0010152073141227221
+        0.43836: 0.0023889154323936935
+        0.46575: 0.001870818391661012
+        0.49315: 0.0016499528096792005
+        0.52055: 0.0020558574377759617
+        0.54795: 0.0019942757553788725
+        0.57534: 0.0014126301707442753
+        0.60274: 0.0019089540803873132
+        0.63014: 0.0016478102345908994
+        0.65753: 0.001559329461156966
+        0.68493: 0.0008674061610848798
+        0.71233: 0.0008435234041894134
+        0.73973: 0.0006968785652095219
+        0.76712: 0.0003861035742103141
+        0.79452: 0.0004062002923373152
+        0.82192: 0.0007396565894398022
+        0.84932: 0.0010756883814148114
+        0.87671: 0.000981352872782536
+        0.90411: 0.0011947955837213402
+        0.93151: 0.001009977353487458
+        0.95890: 0.000893663124212539
+        0.98630: 0.0014145377053988591
+        1.00000: 0.0014145377053988591
+
+  datapoints:                               # Global split for all stages: explicit 0-based indices into the sorted RUN_* folders
+    train: [4, 5]                           # Indices of data points used for training (none of them in validation / test)
+    validation: [0, 1]                      # Indices of data points used for validation
+    test: [2, 3]                            # Indices of data points used for test (the only ones of a test run)
+
+  stage1:                                    # Velocity with the injecting wells, by velocity_source:
+                                            # solver: Darcy solve on the GPU (no learning), div(k/mu grad p) = q from
+                                            # permeability + initial pressure; every heat-pump cell injects
+                                            # physical_parameters.injection_rate_m3_per_s at the prediction time;
+                                            # mu = IFC-67 at the initial temperature
+                                            # cnn: U-Net below (training / model_parameters / hopt_parameters)
     general:
-      visualize: true                       # Plot specs (<name>.npy + <name>.yaml) are always written; true also renders images
-      visualize_epochs: true                # Extra plots after each improving epoch (rendered if visualize)
-    training:                               # Optimisation loop: epochs, LR schedule, early stopping
+      visualize: true                       # Plot specs (solved / true / |error| per component) are always written; true also renders images
+      visualize_epochs: true                # cnn: extra plots after each improving epoch (rendered if visualize)
+    training:                               # cnn only. Optimisation loop: epochs, LR schedule, early stopping
       epochs: 20                            # Number of training cycles
       scheduler: ReduceLROnPlateau          # Scheduler type (only ReduceLROnPlateau is supported)
       init_lr: 1e-4                         # Initial learning rate
       weight_decay: 0.05                    # Optimizer L2 regularization
       mode: min                             # Minimize the monitored metric
       factor: 0.2                           # Factor by which LR is reduced
-      patience: 5                          # Epochs without improvement before reducing LR
+      patience: 5                           # Epochs without improvement before reducing LR
       early_stop_patience_multiplier: 2     # Early stopping after patience * multiplier epochs without improvement
       threshold: 1e-3                       # Min. relative improvement (0.1 %); also used for best-epoch selection and early stopping
       min_lr: 1e-6                          # Lower bound for learning rate
-    model_parameters:                       # Neural Network configuration
-      network: unet                         # Architecture type
-      inputs: [u, v, k, i]                     # Input channels (Pressure, Permeability, Heatpump Location); [u, v, k, i] uses the ambient velocity
-                                            # computed from k and the pressure gradient (GPU), cached in datasets_prep/<dataset>/ambient_velocity/
+    model_parameters:                       # cnn only. Padded U-Net (output size = input size)
+      inputs: [p, k, i]                     # Input channels: initial pressure, permeability, heat-pump locations (also possible:
+                                            # u, v = ambient velocity, Darcy solve without wells, cached in results/<run>/stage1/ambient_velocity/)
       outputs: [x, y]                       # Output channels (Velocity X, Velocity Y)
       batchsize: 20                         # Training batch size
       kernel_size: 5                        # Convolution kernel size
@@ -46,155 +151,28 @@ general_configuration:
       stride: 1                             # Convolution stride
       dilation: 1                           # Convolution dilation rate
       norm: batchnorm                       # Normalization layer type
-      repeat_inner: false                   # Repeat inner layers flag
+      repeat_inner: true                    # Two Conv->Norm->Act per block (true + ReLU = the original LGCNN stage1)
       skip_per_dir: 16                      # Skips for cutout calculation
       len_box: 256                          # Spatial dimension for cutouts
       train_loss: MSE                       # Loss function
       bool_cutouts: true                    # Enable cutout data augmentation
       optimizer: Adam                       # Optimizer type
       activation: ReLU                      # Activation function
-    hopt_parameters:                        # Hyperparameter Optimization search space
-      n_trials: 100                         # Optuna trial budget
-      network: [unet]
-      inputs: [[p, k, i]]
-      outputs: [[x, y]]
-      batchsize: [2, 4, 8, 16]
-      kernel_size: [3, 5, 7]
-      depth: [4, 5, 6, 7]
-      init_features: [4, 8, 16, 32, 64]
-      stride: [1, 2]
-      dilation: [1, 2, 4]
-      norm: [batchnorm, groupnorm, None]
-      repeat_inner: [True, False]
-      skip_per_dir: [64, 32, 16, 8]
-      len_box: [1280, 640, 320, 160]
-      train_loss: [MSE, MAE]
-      bool_cutouts: [True, False]
-      optimizer: [Adam, SGD]
-      activation: [ReLU, Tanh, Sigmoid, LeakyReLU]
 
-  step2:
-    general:                                # Step2 settings: visualization + RWPT thermal prior
+  stage2:
+    general:                                # Stage2 settings: visualization + RWPT thermal prior
       visualize: true                       # Plot specs (<name>.npy + <name>.yaml) are always written; true also renders images
       samples: 150000                       # Number of particles/samples for RWPT
       max_steps_per_day: 0.5                # Max RWPT time steps per simulated day (Courant may use fewer); 1.0 ≈ 10k steps for 27.5 y
       # Optional (defaults shown):
       target_courant: 1.0                   # Thermal Courant target for the automatic step count (Co = |v_T|_max * dt / dx)
-      particles_per_batch: 5000000          # Particle batch size at the final (full-resolution) level
+      particles_per_batch: 5000000          # Particle batch size
       deposit_points_per_axis: 2            # Gauss-Hermite quadrature points per axis for the energy deposit
-      min_coarse_samples: 1000              # Floor on the scaled sample count at coarser acceptance grid levels
-      acceptance_relaxation: 0.7            # Under-relaxation of the acceptance update, in (0, 1]
-      acceptance_blur_px: 1.0               # Gaussian blur of the acceptance field (px of that level)
-      acceptance_grid_fractions: [1.0]      # Acceptance grid size per level as a fraction of the full grid, e.g. [0.25, 0.5, 1.0]
-      acceptance_grid_max_iters: [1]        # Max self-consistent iterations per level (last value repeats if shorter)
-      convergence_threshold_C: 0.05         # Stop iterating once the max overshoot beyond the physical band is below this (°C)
-    physical_parameters:                    # Constants defining the physical environment
-      resolution_m: 5.0                     # Grid resolution in meters
-      duration_years: 27.5                  # Total simulation duration
-      porosity_frac: 0.25                   # Rock porosity fraction
-      rock_density_kg_per_m3: 2800.0        # Density of the solid matrix
-      rock_specific_heat_J_per_kgK: 2000.0  # Specific heat capacity of rock
-      water_density_kg_per_m3: 1000.0       # Density of the fluid
-      water_specific_heat_J_per_kgK: 4180.0 # Specific heat capacity of water
-      thermal_conductivity_dry_W_per_mK: 0.65 # Thermal conductivity of dry rock
-      thermal_conductivity_wet_W_per_mK: 1.0 # Thermal conductivity of wet rock
-      thickness_aquifer_m: 5.0              # Aquifer vertical thickness
-      longitudinal_dispersivity_m: 5.0      # Dispersivity along flow direction
-      transverse_dispersivity_h_m: 0.5      # Dispersivity perpendicular to flow
-      ambient_temperature_C: 10.6           # Background temperature
-      temperature_spread_C: 5.0             # Temperature spread for heat pump
-      injection_temperature_C:              # Time-variant Injection Temperature Profile
-        time_unit: year
-        values:                             # Key: Time fraction (year), Value: Temp (C)
-          0.00000: 5.6
-          0.02740: 5.6
-          0.05479: 5.6
-          0.08219: 5.6
-          0.10959: 5.6
-          0.13699: 5.6
-          0.16438: 5.6
-          0.19178: 5.6
-          0.21918: 5.6
-          0.24658: 5.6
-          0.27397: 5.6
-          0.30137: 5.6
-          0.32877: 15.6                     # Start of seasonal heating phase
-          0.35616: 15.6
-          0.38356: 15.6
-          0.41096: 15.6
-          0.43836: 15.6
-          0.46575: 15.6
-          0.49315: 15.6
-          0.52055: 15.6
-          0.54795: 15.6
-          0.57534: 15.6
-          0.60274: 15.6
-          0.63014: 15.6
-          0.65753: 15.6
-          0.68493: 15.6
-          0.71233: 15.6
-          0.73973: 5.6                      # Return to cooling phase
-          0.76712: 5.6
-          0.79452: 5.6
-          0.82192: 5.6
-          0.84932: 5.6
-          0.87671: 5.6
-          0.90411: 5.6
-          0.93151: 5.6
-          0.95890: 5.6
-          0.98630: 5.6
-          1.00000: 5.6
-      injection_rate_m3_per_s:              # Must match VampireMan/PFLOTRAN injection schedule for this dataset
-        time_unit: year
-        values:                             # Key: Time fraction (year), Value: Flow rate (m3/s)
-          0.00000: 0.0013300686453449914
-          0.02740: 0.0013381589703715733
-          0.05479: 0.0014426100029950762
-          0.08219: 0.0013013673920304952
-          0.10959: 0.0010032388263792999
-          0.13699: 0.0008635786471559158
-          0.16438: 0.0006709114328722228
-          0.19178: 0.0008131867795603625
-          0.21918: 0.0006823074902020868
-          0.24658: 0.0004679526207516612
-          0.27397: 0.0005373136952713894
-          0.30137: 0.00040749698817571105
-          0.32877: 0.001424995901086334
-          0.35616: 0.0012982453682746015
-          0.38356: 0.0019039079530458643
-          0.41096: 0.0010152073141227221
-          0.43836: 0.0023889154323936935
-          0.46575: 0.001870818391661012
-          0.49315: 0.0016499528096792005
-          0.52055: 0.0020558574377759617
-          0.54795: 0.0019942757553788725
-          0.57534: 0.0014126301707442753
-          0.60274: 0.0019089540803873132
-          0.63014: 0.0016478102345908994
-          0.65753: 0.001559329461156966
-          0.68493: 0.0008674061610848798
-          0.71233: 0.0008435234041894134
-          0.73973: 0.0006968785652095219
-          0.76712: 0.0003861035742103141
-          0.79452: 0.0004062002923373152
-          0.82192: 0.0007396565894398022
-          0.84932: 0.0010756883814148114
-          0.87671: 0.000981352872782536
-          0.90411: 0.0011947955837213402
-          0.93151: 0.001009977353487458
-          0.95890: 0.000893663124212539
-          0.98630: 0.0014145377053988591
-          1.00000: 0.0014145377053988591
 
-  step3:
-    datapoints:                             # Explicit RUN_* index lists only (no automatic train/val/test split)
-      validation: [0, 1]                    # Indices of data points used for validation
-      test: [2, 3]                          # Indices of data points used for test
-      train: [4, 5]                         # Indices of data points used for training
+  stage3:
     general:
       visualize: true
       visualize_epochs: true
-      model_path: temperature_model
     training:
       epochs: 100
       scheduler: ReduceLROnPlateau
@@ -207,7 +185,6 @@ general_configuration:
       threshold: 1e-3
       min_lr: 1e-6
     model_parameters:
-      network: unet
       inputs: [p, k, i, x, y, 7]
       outputs: [t]
       batchsize: 20
@@ -224,13 +201,8 @@ general_configuration:
       bool_cutouts: true
       optimizer: AdamW
       activation: ReLU
-    # model_parameters:                     # Alternative RNN architecture
-    #   network: rnn
-    #   inputs: [p, k, i, x, y, 7]
-    #   outputs: [t]
-    hopt_parameters:                        # Hyperparameter optimization config for Step 3
+    hopt_parameters:                        # Hyperparameter optimization config for Stage 3
       n_trials: 100                         # Optuna trial budget
-      network: [unet]
       inputs: [[k, i, x, y, 7]]
       outputs: [[t]]
       batchsize: [2, 4, 8, 16]
@@ -250,5 +222,4 @@ general_configuration:
 
 paths:
   datasets_raw: ../../datasets                 # Directory containing raw input data
-  datasets_prep: ../datasets_prep           # Directory for preprocessed intermediate data
-  results: ../results                       # Output directory for logs, models, and predictions
+  results: ../results                       # Output per run: stage1/ (velocities, ambient cache, U-Net), stage2/ (priors), stage3/ (model), timing.yaml

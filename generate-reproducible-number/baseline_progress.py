@@ -14,25 +14,31 @@ import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
-TITLE = "pLGCNN baseline"
+TITLE = "PT-LGCNN baseline"
 
 # Rough stage durations [s] on one GPU, used until a stage of the same kind has been measured
-# in this invocation. step1/step3 per dataset, step2 per (variant, dataset).
+# in this invocation. stage1/stage3 per dataset, stage2 per (variant, dataset).
 DEFAULT_TRAIN_S = {
-    ("step1_train", "seasonal"): 36_000,
-    ("step1_train", "steady-state-large"): 10_000,
-    ("step1_train", "steady-state-small"): 36_000,
-    ("step3_train", "seasonal"): 23_000,
-    ("step3_train", "steady-state-large"): 13_000,
-    ("step3_train", "steady-state-small"): 23_000,
+    ("stage1", "seasonal"): 60,  # Darcy solve, ~1.2 s per run
+    ("stage1", "steady-state-large"): 120,  # ~30 s per run
+    ("stage1", "steady-state-small"): 60,
+    ("stage1", "full_dataset"): 350,  # 2560² with wells, ~19 s per run
+    ("stage1_cnn", "seasonal"): 55_000,  # U-Net training (former step1 of pred_vel)
+    ("stage1_cnn", "steady-state-large"): 13_500,
+    ("stage1_cnn", "steady-state-small"): 40_000,
+    ("stage1_cnn", "full_dataset"): 15_000,  # guess, like stage3
+    ("stage3_train", "seasonal"): 23_000,
+    ("stage3_train", "steady-state-large"): 13_000,
+    ("stage3_train", "steady-state-small"): 23_000,
+    ("stage3_train", "full_dataset"): 15_000,  # skip_per_dir 32: ~250 s per epoch
 }
 DEFAULT_STEP2_S = {
-    "rwpt-high-res": {"seasonal": 1_800, "steady-state-large": 800, "steady-state-small": 1_800},
-    "rwpt-default": {"seasonal": 270, "steady-state-large": 140, "steady-state-small": 270},
-    "rwpt-low-res": {"seasonal": 180, "steady-state-large": 40, "steady-state-small": 180},
+    "rwpt-high-res": {"seasonal": 900, "steady-state-large": 400, "steady-state-small": 900, "full_dataset": 10_000},  # full_dataset: ~26 s per run at 10k samples, 0.4/day
+    "rwpt-default": {"seasonal": 270, "steady-state-large": 140, "steady-state-small": 270, "full_dataset": 1_600},
+    "rwpt-low-res": {"seasonal": 180, "steady-state-large": 40, "steady-state-small": 180, "full_dataset": 450},
 }
 DEFAULT_TEST_S = 120
-RENDER_S = 120  # untimed rendering after a step, per stage
+RENDER_S = 120  # untimed rendering after a pipeline stage
 
 
 def dataset_of(run_name: str) -> str:
@@ -87,18 +93,22 @@ class Progress:
         self.notifier = notifier
 
     def _key(self, variant: str, run_name: str, stage: str) -> tuple:
-        return (stage, variant, dataset_of(run_name)) if stage == "step2" else (stage, dataset_of(run_name))
+        if stage == "stage2":
+            return (stage, variant, dataset_of(run_name))
+        if stage == "stage1" and run_name.endswith("cnn_vel"):
+            return ("stage1_cnn", dataset_of(run_name))
+        return (stage, dataset_of(run_name))
 
     def _estimate(self, variant: str, run_name: str, stage: str) -> float:
         measured = self.measured.get(self._key(variant, run_name, stage))
         if measured:
             return sum(measured) / len(measured)
         dataset = dataset_of(run_name)
-        if stage == "step2":
+        if stage == "stage2":
             return DEFAULT_STEP2_S.get(variant, {}).get(dataset, 600)
-        if stage.endswith("_test"):
+        if stage == "test":
             return DEFAULT_TEST_S
-        return DEFAULT_TRAIN_S.get((stage, dataset), 20_000)
+        return DEFAULT_TRAIN_S.get(self._key(variant, run_name, stage), 20_000)
 
     def _remaining_s(self) -> float:
         total = 0.0

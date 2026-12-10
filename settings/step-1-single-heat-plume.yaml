@@ -1,5 +1,5 @@
 # Config for the converted DaRUS step-1-single-heat-plume dataset.
-# Convert NPZ -> RUN_*/pflotran.h5 with: python code/convert_npz_dataset.py
+# Convert NPZ -> RUN_*/pflotran.h5 with: python pt_lgcnn/tools/convert_npz_dataset.py
 # Injection profiles from temperature_injection_series.csv / normed_flow_injection_series.csv
 # (1-year cycle from series year 8 = strongest seasonal swing; dt = 18.25 d = 0.05 y).
 # Normed flow scaled by 0.0005 -> m^3/s; temp = ambient(10) + ΔT; spread = 5.0015006.
@@ -8,26 +8,34 @@ run_configuration:
   dataset: step-1-single-heat-plume
   seed: 2406
   device: cuda:1
-  use_velocity_model: false
+  velocity_source: truth
 
   pipeline:
-    # - clean: data_prep
-    - clean: results-step1
-    - step1: train
-    - clean: results-step2
-    - step2: run
-    - clean: results-step3
-    - step3: train
+    - clean: results-stage1
+    - clean: results-stage2
+    - stage2: train
+    - clean: results-stage3
+    - stage3: train
+    - stage2: test
+    - stage3: test
 
 general_configuration:
-  step1:
-    datapoints:
-      train: [0, 1, 2, 3, 4]
-      validation: [5, 6, 7]
-      test: [8, 9, 10]
+  physical_parameters:
+    duration_years: 10.0
+    longitudinal_dispersivity_m: 1.0
+    transverse_dispersivity_h_m: 0.1
+    include: ./physical_parameters-seasonal-10_0C.yaml
+
+  datapoints:
+    train: [0, 1, 2, 3]
+    validation: [4, 5, 6, 7]
+    test: [8, 9, 10]
+
+  stage1:                                    # velocity with the wells: Darcy solver (solver) or U-Net (cnn)
     general:
       visualize: true
       visualize_epochs: true
+    # U-Net p, k, i -> x, y (the former stage1), used only with velocity_source: cnn
     training:
       epochs: 1
       scheduler: ReduceLROnPlateau
@@ -40,7 +48,6 @@ general_configuration:
       threshold: 1e-3
       min_lr: 1e-6
     model_parameters:
-      network: unet
       inputs: [p, k, i]
       outputs: [x, y]
       batchsize: 20
@@ -50,7 +57,7 @@ general_configuration:
       stride: 1
       dilation: 1
       norm: batchnorm
-      repeat_inner: false
+      repeat_inner: true
       skip_per_dir: 16
       len_box: 100
       train_loss: MSE
@@ -58,23 +65,13 @@ general_configuration:
       optimizer: Adam
       activation: ReLU
 
-  step2:
+  stage2:
     general:
       visualize: true
       samples: 5000
       max_steps_per_day: 0.27
-    physical_parameters:
-      duration_years: 10.0
-      thickness_aquifer_m: 1.0
-      longitudinal_dispersivity_m: 1.0
-      transverse_dispersivity_h_m: 0.1
-      include: ./physical_parameters-seasonal-10_0C.yaml
 
-  step3:
-    datapoints:
-      train: [0, 1, 2, 3]
-      validation: [4, 5, 6, 7]
-      test: [8, 9, 10]
+  stage3:
     general:
       visualize: true
       visualize_epochs: true
@@ -90,7 +87,6 @@ general_configuration:
       threshold: 1e-3
       min_lr: 1e-6
     model_parameters:
-      network: unet
       inputs: [p, k, i, x, y, 7]
       outputs: [t]
       batchsize: 20
@@ -110,5 +106,4 @@ general_configuration:
 
 paths:
   datasets_raw: ../../datasets
-  datasets_prep: ./datasets_prep
   results: ./results

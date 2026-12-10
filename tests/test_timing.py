@@ -1,57 +1,30 @@
-"""Hierarchical pipeline timer."""
+"""timing.yaml: seconds per pipeline stage, measured in main."""
 
 from __future__ import annotations
 
-import tempfile
-import time
 import unittest
-from pathlib import Path
-
-import yaml
+from types import SimpleNamespace
 
 
-class TestTimer(unittest.TestCase):
-    def test_nested_aggregated_sections(self):
-        from code.utils.timing import Timer
+class TestTimingReport(unittest.TestCase):
+    def test_report_has_stage_seconds_and_total(self):
+        from pt_lgcnn.__main__ import _timing_report
 
-        timer = Timer()
-        with timer.section("step1_train"):
-            with timer.section("training"):
-                timer.note("epochs_run", 3)
-                for _ in range(3):
-                    with timer.section("epoch_train_pass"):
-                        time.sleep(0.01)
-            with timer.section("evaluation"):
-                with timer.section("test"):
-                    for _ in range(2):
-                        with timer.section("model_forward"):
-                            time.sleep(0.005)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            path = timer.save(Path(tmp) / "timing.yaml", meta={"run_name": "unit"})
-            out = yaml.safe_load(path.read_text())
-
-        self.assertEqual(out["run_name"], "unit")
-        step1 = out["step1_train"]
-        epochs = step1["training"]["epoch_train_pass"]
-        self.assertEqual(step1["training"]["epochs_run"], 3)
-        self.assertEqual(epochs["calls"], 3)
-        self.assertGreaterEqual(epochs["total_s"], 0.03)
-        self.assertAlmostEqual(epochs["mean_s"], epochs["total_s"] / 3, places=3)
-        forward = step1["evaluation"]["test"]["model_forward"]
-        self.assertEqual(forward["calls"], 2)
-        self.assertGreaterEqual(step1["total_s"], epochs["total_s"] + forward["total_s"])
-        self.assertIn("other_s", step1)
-        self.assertGreaterEqual(out["total_s"], step1["total_s"])
-
-    def test_section_records_time_on_exception(self):
-        from code.utils.timing import Timer
-
-        timer = Timer()
-        with self.assertRaises(RuntimeError):
-            with timer.section("step2_run"):
-                raise RuntimeError("boom")
-        self.assertIn("step2_run", timer.to_dict())
+        run = SimpleNamespace(
+            run_name="unit",
+            dataset="seasonal",
+            device="cpu",
+            velocity_source="cnn",
+            pipeline=[{"clean": "results-stage1"}, {"stage1": "train"}, {"stage2": "train"}, {"stage3": "train"}],
+        )
+        config = SimpleNamespace(run_configuration=run)
+        stages = {"stage1_train": 12.5, "stage2_train": 3.0, "stage3_train": 40.0}
+        report = _timing_report(config, "settings/x.yaml", stages, 60.1234)
+        self.assertEqual(report["stages_s"], stages)
+        self.assertEqual(report["total_s"], 60.123)
+        self.assertEqual(report["velocity_source"], "cnn")
+        self.assertEqual(report["pipeline"][1], "stage1: train")
+        self.assertEqual(report["device"], "cpu")
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ import yaml
 
 class TestPlotSpec(unittest.TestCase):
     def _datapoint(self, dataset_type, prop="Temperature [C]", data=None):
-        from code.postprocessing.visualization import DataToVisualize
+        from pt_lgcnn.visualization import DataToVisualize
 
         if data is None:
             data = torch.linspace(5.0, 16.0, 64 * 16).view(64, 16)
@@ -28,8 +28,8 @@ class TestPlotSpec(unittest.TestCase):
         )
 
     def test_round_trip(self):
-        from code.plotting.spec import load_panel, write_panel
-        from code.preprocessing.datasets.dataset import DatasetType
+        from pt_lgcnn.data.datasets import DatasetType
+        from pt_lgcnn.plotting.spec import load_panel, write_panel
 
         dp = self._datapoint(DatasetType.seasonal)
         with tempfile.TemporaryDirectory() as tmp:
@@ -45,7 +45,7 @@ class TestPlotSpec(unittest.TestCase):
             self.assertEqual(spec.axes.extent, [0, 80, 320, 0])
 
     def test_error_spec_is_free_scaled(self):
-        from code.preprocessing.datasets.dataset import DatasetType
+        from pt_lgcnn.data.datasets import DatasetType
 
         spec = self._datapoint(DatasetType.steady_state_heating).to_spec("Temperature [C]_error")
         self.assertEqual(spec.colormap.name, "jp_linear")
@@ -54,8 +54,8 @@ class TestPlotSpec(unittest.TestCase):
         self.assertIsNone(spec.colormap.jp_params)
 
     def test_unknown_key_rejected(self):
-        from code.plotting.spec import load_spec, write_panel
-        from code.preprocessing.datasets.dataset import DatasetType
+        from pt_lgcnn.data.datasets import DatasetType
+        from pt_lgcnn.plotting.spec import load_spec, write_panel
 
         dp = self._datapoint(DatasetType.seasonal)
         with tempfile.TemporaryDirectory() as tmp:
@@ -67,9 +67,9 @@ class TestPlotSpec(unittest.TestCase):
                 load_spec(yaml_path)
 
     def test_render_all_cmaps_and_edited_spec(self):
-        from code.plotting.spec import write_panel
-        from code.plotting.render import render_path
-        from code.preprocessing.datasets.dataset import DatasetType
+        from pt_lgcnn.data.datasets import DatasetType
+        from pt_lgcnn.plotting.render import render_path
+        from pt_lgcnn.plotting.spec import write_panel
 
         hp = torch.zeros(64, 16)
         hp[30, 8] = 1.0

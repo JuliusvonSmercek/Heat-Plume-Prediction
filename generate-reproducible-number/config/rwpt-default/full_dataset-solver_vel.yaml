@@ -1,0 +1,106 @@
+run_configuration:
+  run_name: full_dataset-solver_vel
+  dataset: full_dataset
+  seed: 2406
+  device: cuda:0
+  velocity_source: solver
+
+  pipeline:
+    - clean: results-stage1
+    - stage1: train
+    - clean: results-stage2
+    - stage2: train
+    - clean: results-stage3
+    - stage3: train
+    - stage1: test
+    - stage2: test
+    - stage3: test
+
+general_configuration:
+  physical_parameters:
+    duration_years: 10.0  # DaRUS prediction time
+    longitudinal_dispersivity_m: 5.0
+    transverse_dispersivity_h_m: 0.5
+    include: ../physical_parameters-seasonal-10_0C.yaml
+
+  datapoints:
+    train: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] # 65%
+    validation: [11, 12, 13, 14] # 24%
+    test: [15, 16] # 12%
+
+  stage1:                                    # velocity with the wells: Darcy solver (solver) or U-Net (cnn)
+    general:
+      visualize: false
+      visualize_epochs: false
+    # U-Net p, k, i -> x, y (the former stage1), used only with velocity_source: cnn
+    training:
+      epochs: 100
+      scheduler: ReduceLROnPlateau
+      init_lr: 1e-3
+      weight_decay: 0.05
+      mode: min
+      factor: 0.2
+      patience: 5
+      early_stop_patience_multiplier: 2
+      threshold: 1e-3
+      min_lr: 1e-6
+    model_parameters:
+      inputs: [p, k, i]
+      outputs: [x, y]
+      batchsize: 20
+      kernel_size: 3
+      depth: 4
+      init_features: 32
+      stride: 1
+      dilation: 1
+      norm: batchnorm
+      repeat_inner: true
+      skip_per_dir: 32
+      len_box: 256
+      train_loss: MSE
+      bool_cutouts: true
+      optimizer: AdamW
+      activation: ReLU
+
+  stage2:
+    general:
+      visualize: false
+      samples: 40000
+      max_steps_per_day: 0.4
+
+  stage3:
+    general:
+      visualize: false
+      visualize_epochs: false
+    training:
+      epochs: 100
+      scheduler: ReduceLROnPlateau
+      init_lr: 1e-3
+      weight_decay: 0.05
+      mode: min
+      factor: 0.2
+      patience: 5
+      early_stop_patience_multiplier: 2
+      threshold: 1e-3
+      min_lr: 1e-6
+    model_parameters:
+      inputs: [p, k, i, x, y, 7]
+      outputs: [t]
+      batchsize: 20
+      kernel_size: 3
+      depth: 3
+      init_features: 64
+      stride: 1
+      dilation: 1
+      norm: batchnorm # instancenorm, groupnorm
+      repeat_inner: false
+      skip_per_dir: 32
+      len_box: 256
+      train_loss: Huber
+      bool_cutouts: true
+      optimizer: AdamW
+      activation: LeakyReLU
+
+paths:
+  datasets_raw: ../../datasets
+  results: generate-reproducible-number/results/rwpt-default

@@ -1,28 +1,39 @@
 run_configuration:
-  run_name: steady-state-old-pred_vel
+  run_name: steady-state-large-solver_vel
   dataset: steady-state-large
   seed: 2406
   device: cuda:1
-  use_velocity_model: true
+  velocity_source: solver
 
   pipeline:
-    - clean: data_prep
-    - clean: results-step1
-    - step1: train
-    - clean: results-step2
-    - step2: run
-    - clean: results-step3
-    - step3: train
+    - clean: results-stage1
+    - stage1: train
+    - clean: results-stage2
+    - stage2: train
+    - clean: results-stage3
+    - stage3: train
+    - stage1: test
+    - stage2: test
+    - stage3: test
 
 general_configuration:
-  step1:
-    datapoints:
-      train: [0]
-      validation: [1]
-      test: [2]
+  physical_parameters:
+    duration_years: 27.5
+    thickness_aquifer_m: 5.0
+    longitudinal_dispersivity_m: 5.0
+    transverse_dispersivity_h_m: 0.5
+    include: ./physical_parameters-steady-state.yaml
+
+  datapoints:
+    train: [0]
+    validation: [1]
+    test: [2]
+
+  stage1:                                    # velocity with the wells: Darcy solver (solver) or U-Net (cnn)
     general:
       visualize: true
       visualize_epochs: true
+    # U-Net p, k, i -> x, y (the former stage1), used only with velocity_source: cnn
     training:
       epochs: 100
       scheduler: ReduceLROnPlateau
@@ -35,8 +46,7 @@ general_configuration:
       threshold: 1e-3
       min_lr: 1e-6
     model_parameters:
-      network: unet
-      inputs: [u, v, k, i]
+      inputs: [p, k, i]
       outputs: [x, y]
       batchsize: 20
       kernel_size: 3
@@ -45,31 +55,21 @@ general_configuration:
       stride: 1
       dilation: 1
       norm: batchnorm
-      repeat_inner: false
+      repeat_inner: true
       skip_per_dir: 16
       len_box: 256
       train_loss: MSE
       bool_cutouts: true
       optimizer: AdamW
-      activation: LeakyReLU
+      activation: ReLU
 
-  step2:
+  stage2:
     general:
       visualize: true
       samples: 200000
       max_steps_per_day: 1.0
-    physical_parameters:
-      duration_years: 27.5
-      thickness_aquifer_m: 5.0
-      longitudinal_dispersivity_m: 5.0
-      transverse_dispersivity_h_m: 0.5
-      include: ./physical_parameters-steady-state.yaml
 
-  step3:
-    datapoints:
-      train: [0]
-      validation: [1]
-      test: [2]
+  stage3:
     general:
       visualize: true
       visualize_epochs: true
@@ -85,7 +85,6 @@ general_configuration:
       threshold: 1e-3
       min_lr: 1e-6
     model_parameters:
-      network: unet
       inputs: [p, k, i, x, y, 7]
       outputs: [t]
       batchsize: 20
@@ -105,5 +104,4 @@ general_configuration:
 
 paths:
   datasets_raw: ../../datasets
-  datasets_prep: ./datasets_prep
   results: ./results

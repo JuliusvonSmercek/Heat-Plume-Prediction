@@ -11,6 +11,8 @@
 /generate-reproducible-number/results_old/
 /generate-reproducible-number/paper_numbers.yaml
 /generate-reproducible-number/logs/
+/generate-reproducible-number/summary/
+/generate-reproducible-number/summary.zip
 
 # Latex
 *.log
